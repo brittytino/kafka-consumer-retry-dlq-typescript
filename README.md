@@ -1,19 +1,20 @@
 # kafka-event-pipeline
 
 [![CI](https://github.com/brittytino/kafka-event-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/brittytino/kafka-event-pipeline/actions/workflows/ci.yml)
-![Java 17](https://img.shields.io/badge/Java-17-blue)
+![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue)
+![Node 20+](https://img.shields.io/badge/Node-20%2B-green)
 ![License MIT](https://img.shields.io/badge/license-MIT-green)
 
-A small, readable Kafka consumer pipeline that handles failure on purpose: **retries with backoff, a dead-letter topic, duplicate suppression, and offsets that are committed only after a record is truly dealt with.**
+A small, readable Kafka consumer pipeline for Node that handles failure on purpose: **retries with backoff, a dead-letter topic, duplicate suppression, and offsets that are committed only after a record is truly dealt with.**
 
-It is a reference for the failure-handling part of consuming Kafka, not a framework. The whole thing is about 500 lines of Java on top of `kafka-clients`.
+It is a reference for the failure-handling part of consuming Kafka, not a framework. About 430 lines of TypeScript, no framework dependencies.
 
 ```
- producer ──► events ──► PipelineConsumer ──► EventProcessor ──► your EventHandler
- (idempotent,            (manual commits)     │  decode ─fail──► events.dlq
-  acks=all)                                   │  duplicate? ───► skip
-                                              │  handler fails ─► retry w/ backoff ─exhausted─► events.dlq
-                                              └─ commit offset only after one of the above succeeded
+ producer ──► events ──► batch handler ──► EventProcessor ──► your handler
+ (idempotent,            (manual offsets)  │  decode ─fail──► events.dlq
+  acks=all)                                │  duplicate? ───► skip
+                                           │  handler fails ─► retry w/ backoff ─exhausted─► events.dlq
+                                           └─ resolve offset only after one of the above succeeded
 ```
 
 ## What it guarantees
@@ -24,54 +25,68 @@ It is a reference for the failure-handling part of consuming Kafka, not a framew
 | Handler throws `PermanentFailure` | Dead-lettered immediately, no retries |
 | Record is not valid JSON or has no `id` | Dead-lettered with reason `undecodable` |
 | Same event id delivered twice | Second one is skipped, handler not called |
-| Dead-letter topic is unreachable | Offset is **not** committed; partition is rewound and the record is retried later. Nothing is skipped |
-| Consumer is stopped or crashes mid-batch | Uncommitted records are redelivered (at-least-once) |
+| Dead-letter topic is unreachable | Earlier offsets are committed, the error is rethrown, and the client redelivers from the failed record. Nothing is skipped or reordered |
+| Consumer stops or crashes mid-batch | Uncommitted records are redelivered (at-least-once) |
 | Order | Preserved per partition. After a failure, later records on that partition wait |
 
 Dead-letter records keep the original key and value untouched and add headers: `dlq.reason`, `dlq.exception`, `dlq.source.topic`, `dlq.source.partition`, `dlq.source.offset`, `dlq.attempts`.
 
 ## Run it
 
-Needs Java 17, Maven and Docker.
+Needs Node 20+ and Docker.
 
 ```bash
-docker compose up -d                       # single-node Kafka (KRaft, no ZooKeeper)
-mvn package                                # runs the tests, builds target/kafka-event-pipeline-0.1.0.jar
+docker compose up -d      # single-node Kafka (KRaft, no ZooKeeper); topics auto-create
+npm install
 
-# create topics (or rely on broker auto-create)
-docker exec pipeline-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic events --partitions 3
-docker exec pipeline-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic events.dlq --partitions 1
-
-java -jar target/kafka-event-pipeline-0.1.0.jar produce   # sends 6 records: ok, flaky, duplicate x2, poison, malformed
-java -jar target/kafka-event-pipeline-0.1.0.jar consume   # Ctrl+C to stop
+npm run produce           # sends 6 records: ok, flaky, duplicate x2, poison, malformed
+npm run consume           # Ctrl+C to stop
 ```
 
-Expected consumer output for that batch: one event handled after two failed attempts, one duplicate skipped, and two records dead-lettered (`permanent-failure` and `undecodable`).
+Expected consumer output for that batch: one event handled after two failed attempts, one duplicate skipped, and two records dead-lettered (`permanent-failure` and `undecodable`). Inspect the dead letters:
+
+```bash
+docker exec pipeline-kafka /opt/kafka/bin/kafka-console-consumer.sh \
+  --bootstrap-server localhost:9092 --topic events.dlq --from-beginning --property print.headers=true
+```
 
 Configuration is by environment variable: `KAFKA_BOOTSTRAP` (default `localhost:9092`), `EVENTS_TOPIC`, `DLQ_TOPIC`, `GROUP_ID`.
 
 ## Use it with your own logic
 
-Implement one interface and pass it to `EventProcessor`:
-
-```java
-EventHandler handler = event -> {
-    if (!valid(event)) throw new PermanentFailure("bad input"); // goes straight to the DLQ
-    chargeCustomer(event);                                       // any other exception is retried
-};
+```ts
+const processor = new EventProcessor({
+  handler: async (event) => {
+    if (!valid(event)) throw new PermanentFailure("bad input"); // straight to the DLQ
+    await chargeCustomer(event);                                 // any other error is retried
+  },
+  dedup: new InMemoryDedupStore(100_000),
+  deadLetters: new KafkaDeadLetterSink(producer, "events.dlq"),
+  retryPolicy: new RetryPolicy(4, 200, 5_000), // attempts, base ms, max ms
+  sleep: systemSleep,
+  metrics: new Metrics(),
+});
+await startPipeline(kafka, processor, "events", "my-group");
 ```
 
 ## Tests
 
-`mvn test` runs 17 unit tests with no broker needed, using Kafka's `MockConsumer` and `MockProducer`. They cover retry timing, duplicate handling, dead-lettering, offset commits, and the rewind behaviour when the dead-letter topic is down.
+```bash
+npm test                  # 17 unit tests, no broker needed
+npm run test:integration  # 1 test against a real broker (docker compose up -d first)
+```
 
-The end-to-end behaviour above was also checked by hand against a real broker using the steps in "Run it". There is no broker-backed integration test in CI yet.
+The unit tests cover retry timing, duplicate handling, dead-lettering, and the offset behaviour of the batch handler. The integration test makes the dead-letter topic fail twice and checks, against a real broker, that no record is skipped or reordered and that the poison record reaches the dead-letter topic exactly once with its headers. CI runs typecheck, unit tests and build; the integration test is run locally.
+
+## Client library
+
+Uses [`@confluentinc/kafka-javascript`](https://github.com/confluentinc/confluent-kafka-javascript) through its KafkaJS-compatible API. It wraps librdkafka and ships prebuilt binaries. `kafkajs` itself was not used because it has had no release since early 2023. The pipeline core (`processor.ts`, `batch.ts`) does not import the client, so swapping it means rewriting only `kafka.ts`.
 
 ## Limits you should know about
 
 - **Duplicate suppression is in memory.** It is a bounded LRU per process. After a restart or a partition rebalance, an event that was already handled can be handled again. For real "effectively once" behaviour, implement `DedupStore` on Redis or a database table, and ideally record the id in the same transaction as the side effect.
 - **This is at-least-once, not exactly-once.** It does not use Kafka transactions.
-- **Retries block the partition.** Backoff happens inline, so a slow failing record delays the records behind it. Keep total retry time well under `max.poll.interval.ms` (5 minutes by default). Retry-topic patterns avoid this and are not implemented here.
+- **Retries block the partition.** Backoff happens inline, so a slow failing record delays the records behind it. Keep total retry time well under the consumer's max poll interval. Retry-topic patterns avoid this and are not implemented here.
 - **Metrics are plain counters** that are logged. There is no exporter.
 - **No schema registry.** Events are JSON.
 

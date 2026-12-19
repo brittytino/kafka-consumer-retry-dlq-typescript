@@ -1,0 +1,27 @@
+{
+  "name": "kafka-event-pipeline",
+  "version": "0.2.0",
+  "description": "At-least-once Kafka consumer pipeline in TypeScript: retries with backoff, dead-letter topic, duplicate suppression, commit-after-processing offsets.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --exclude test/integration",
+    "test:integration": "vitest run test/integration",
+    "produce": "tsx src/main.ts produce",
+    "consume": "tsx src/main.ts consume"
+  },
+  "dependencies": {
+    "@confluentinc/kafka-javascript": "^1.11.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}
