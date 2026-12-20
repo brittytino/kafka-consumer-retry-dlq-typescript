@@ -1,5 +1,5 @@
 {
-  "name": "kafka-event-pipeline",
+  "name": "kafka-consumer-retry-dlq-typescript",
   "version": "0.2.0",
   "description": "At-least-once Kafka consumer pipeline in TypeScript: retries with backoff, dead-letter topic, duplicate suppression, commit-after-processing offsets.",
   "type": "module",
