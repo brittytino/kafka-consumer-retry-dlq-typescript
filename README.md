@@ -1,6 +1,6 @@
 # kafka-event-pipeline
 
-[![CI](https://github.com/brittytino/kafka-event-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/brittytino/kafka-event-pipeline/actions/workflows/ci.yml)
+[![CI](https://github.com/brittytino/kafka-consumer-retry-dlq-typescript/actions/workflows/ci.yml/badge.svg)](https://github.com/brittytino/kafka-consumer-retry-dlq-typescript/actions/workflows/ci.yml)
 ![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue)
 ![Node 20+](https://img.shields.io/badge/Node-20%2B-green)
 ![License MIT](https://img.shields.io/badge/license-MIT-green)
