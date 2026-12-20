@@ -31,6 +31,29 @@ It is a reference for the failure-handling part of consuming Kafka, not a framew
 
 Dead-letter records keep the original key and value untouched and add headers: `dlq.reason`, `dlq.exception`, `dlq.source.topic`, `dlq.source.partition`, `dlq.source.offset`, `dlq.attempts`.
 
+## Verified behaviour
+
+Output of `npm test` (17 unit tests, plus an integration test that runs against a real broker):
+
+```text
+RetryPolicy           backs off exponentially and caps; rejects invalid attempts
+InMemoryDedupStore    evicts the least recently used id
+event codec           round-trips; rejects garbage as permanent failures
+EventProcessor        processes a valid event
+                      skips a duplicate without calling the handler
+                      retries a transient failure with backoff, then succeeds
+                      dead-letters after retries are exhausted
+                      skips retries on a permanent failure
+                      sends undecodable records straight to the dead-letter topic
+                      propagates a dead-letter failure so the offset is not committed
+batch handler         resolves offsets in order and commits after the batch
+                      resolves dead-lettered records too
+                      commits only earlier records and rethrows when dead-lettering fails
+                      resolves nothing when the first record fails
+                      stops early when the consumer is no longer running
+Tests  17 passed
+```
+
 ## Run it
 
 Needs Node 20+ and Docker.
